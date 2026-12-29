@@ -10,7 +10,7 @@
  * Consecutive identical `console` events (same level+text) within 1s are
  * coalesced into a single pending event whose `payload.repeat` is bumped, rather
  * than emitting a duplicate. The pending event flushes when a different message
- * arrives or after 1000ms of quiet.
+ * arrives or after 1000ms of quiet. It carries the time of its first message.
  */
 
 import type {
@@ -20,13 +20,19 @@ import type {
   ErrorPayload,
   RawEvent,
 } from '@/lib/session/types';
-import { redactUrl, redactUrlsInText } from './redaction';
+import { redactText, redactUrl } from './redaction';
 
 /** Max size (bytes/chars) of a joined console message before truncation. */
 const TEXT_CAP = 2048;
 
 /** Milliseconds of quiet after which a pending console event is flushed. */
 const COALESCE_MS = 1000;
+
+/**
+ * Longest time that duplicates are counted into one event. Instant Replay drops
+ * what is older than two minutes, so an event must not wait until then.
+ */
+const MAX_COALESCE_MS = 60_000;
 
 /** Minimal shape of a CDP RemoteObject (only the fields we read). */
 interface RemoteObjectLike {
@@ -66,16 +72,16 @@ export class ConsoleCapturer {
   }
 
   /** Route a `Runtime.*` / `Log.*` CDP event. Unknown methods are ignored. */
-  handle(tabId: number, method: string, params: Record<string, unknown>): void {
+  handle(tabId: number, method: string, params: Record<string, unknown>, at = Date.now()): void {
     switch (method) {
       case 'Runtime.consoleAPICalled':
-        this.onConsoleApiCalled(tabId, params);
+        this.onConsoleApiCalled(tabId, params, at);
         break;
       case 'Runtime.exceptionThrown':
-        this.onExceptionThrown(tabId, params);
+        this.onExceptionThrown(tabId, params, at);
         break;
       case 'Log.entryAdded':
-        this.onLogEntryAdded(tabId, params);
+        this.onLogEntryAdded(tabId, params, at);
         break;
       default:
         break;
@@ -98,6 +104,7 @@ export class ConsoleCapturer {
   private onConsoleApiCalled(
     tabId: number,
     params: Record<string, unknown>,
+    at: number,
   ): void {
     const level = mapConsoleType(params['type']);
     const args = Array.isArray(params['args'])
@@ -111,7 +118,7 @@ export class ConsoleCapturer {
     if (argStrings.length > 0) payload.args = argStrings;
     if (source !== undefined) payload.source = source;
 
-    this.pushConsole(tabId, payload);
+    this.pushConsole(tabId, payload, at);
   }
 
   // --------------------------------------------------------------------------
@@ -121,6 +128,7 @@ export class ConsoleCapturer {
   private onExceptionThrown(
     tabId: number,
     params: Record<string, unknown>,
+    at: number,
   ): void {
     const details =
       (params['exceptionDetails'] as Record<string, unknown> | undefined) ?? {};
@@ -152,7 +160,7 @@ export class ConsoleCapturer {
 
     // Preserve ordering: flush any pending console before the error.
     this.flush();
-    this.emit(this.raw('error', tabId, payload));
+    this.emit(this.raw('error', tabId, payload, at));
   }
 
   // --------------------------------------------------------------------------
@@ -162,6 +170,7 @@ export class ConsoleCapturer {
   private onLogEntryAdded(
     tabId: number,
     params: Record<string, unknown>,
+    at: number,
   ): void {
     const entry = (params['entry'] as Record<string, unknown> | undefined) ?? {};
     const level = typeof entry['level'] === 'string' ? (entry['level'] as string) : '';
@@ -188,14 +197,14 @@ export class ConsoleCapturer {
       const stack = formatStack(stackTrace, (url) => this.redactUrl(url));
       if (stack !== undefined) payload.stack = capText(stack);
       this.flush();
-      this.emit(this.raw('error', tabId, payload));
+      this.emit(this.raw('error', tabId, payload, at));
       return;
     }
 
     const payload: ConsolePayload = { level: mapLogLevel(level), text };
     if (args.length > 0) payload.args = args;
     if (source !== undefined) payload.source = source;
-    this.pushConsole(tabId, payload);
+    this.pushConsole(tabId, payload, at);
   }
 
   // --------------------------------------------------------------------------
@@ -203,10 +212,10 @@ export class ConsoleCapturer {
   // --------------------------------------------------------------------------
 
   /** Buffer a console event, coalescing consecutive duplicates. */
-  private pushConsole(tabId: number, payload: ConsolePayload): void {
+  private pushConsole(tabId: number, payload: ConsolePayload, at: number): void {
     const key = `${payload.level}\u0000${payload.text}`;
 
-    if (this.pending && this.pending.key === key) {
+    if (this.pending?.key === key && Date.now() - this.pending.raw.at! < MAX_COALESCE_MS) {
       // Duplicate within the quiet window: bump repeat, extend the window.
       const prev = this.pending.raw.payload.repeat ?? 1;
       this.pending.raw.payload.repeat = prev + 1;
@@ -214,9 +223,9 @@ export class ConsoleCapturer {
       return;
     }
 
-    // Different message: flush the previous one, then start a new pending.
+    // Otherwise flush the previous one, then start a new pending.
     this.flush();
-    this.pending = { key, raw: this.raw('console', tabId, payload) };
+    this.pending = { key, raw: this.raw('console', tabId, payload, at) };
     this.arm();
   }
 
@@ -230,7 +239,7 @@ export class ConsoleCapturer {
   }
 
   /** Emit the pending console event (if any) and clear the timer. */
-  private flush(): void {
+  flush(): void {
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -246,14 +255,15 @@ export class ConsoleCapturer {
     type: T,
     tabId: number,
     payload: RawEvent<T>['payload'],
+    at: number,
   ): RawEvent<T> {
-    return { type, tabId, payload };
+    return { type, tabId, at, payload };
   }
 
   private redactText(text: string): string {
     const settings = this.getSettings();
     return settings.redactionEnabled
-      ? redactUrlsInText(text, settings.customRedaction)
+      ? redactText(text, settings.customRedaction)
       : text;
   }
 
