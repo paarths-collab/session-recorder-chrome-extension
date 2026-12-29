@@ -15,6 +15,31 @@ const LATER = T + 3_600_000;
 const hide = (text: string, ...values: string[]) => values.reduce((out, value) => out.replaceAll(value, REDACTED), text);
 
 describe('what was typed into a private field', () => {
+  it.each([15, 1999])('redacts a long private value when an emoji crosses the 2,000-unit boundary (%i trailing units)', (length) => {
+    // The two UTF-16 units of the emoji straddle the chunk boundary.
+    const value = 'x'.repeat(1999) + '😀' + 'private-tail-93'.padEnd(length, 'y');
+    const all = typed(value);
+    for (const form of [value, encodeURIComponent(value)]) {
+      const cleaned = all.clean('field=' + form + '&keep=yes', SOON);
+      expect(cleaned).toContain(REDACTED);
+      expect(cleaned.replaceAll(REDACTED, '')).toBe('field=&keep=yes');
+    }
+  });
+
+  it('can still clean raw, JSON and URL forms if a restored value contains an unpaired surrogate', () => {
+    const value = 'private-93\ud83d';
+    const all = new TypedValues();
+    all.restore([value]);
+    expect(all.clean(value, LATER)).toBe(REDACTED);
+    expect(all.clean(JSON.stringify(value), LATER)).toBe(JSON.stringify(REDACTED));
+    expect(all.clean('v=private-93%EF%BF%BD', LATER)).toBe('v=' + REDACTED);
+  });
+
+  it('keeps a short secret suffix covered after a long run of emoji', () => {
+    const value = '😀'.repeat(2000) + 'ab';
+    expect(typed(value).clean(value, LATER).replaceAll(REDACTED, '')).toBe('');
+  });
+
   it.each([
     ['jane@x.com', '/track?a=jane%40x.com&b=jane@x.com', 'jane%40x.com', 'jane@x.com'],
     ['jane@x.com', '/login?next=%2Fa%3Fu%3Djane%2540x.com', 'jane%2540x.com'],

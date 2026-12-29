@@ -294,9 +294,15 @@ function privateBox(element: Element, doc: Document, withContents: boolean): Are
 function isNotDrawn(element: Element): boolean {
   // Only for controls: a hidden region can hold content that is visible.
   if (!matches(element, 'input,textarea,select') || matches(element, '[data-sr-redact]')) return false;
+  if (element.checkVisibility?.({ visibilityProperty: true }) === false) return true;
   // A box for a code can be see-through itself, over digits that the page draws.
-  return element.checkVisibility?.({ visibilityProperty: true }) === false ||
-    element.parentElement?.checkVisibility?.({ opacityProperty: true }) === false;
+  // Only skip it when opacity hides a parent with a box. A display: contents
+  // wrapper fails both visibility checks even when the control is visible.
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    if (parent.checkVisibility?.({ opacityProperty: true }) !== false) break;
+    if (parent.checkVisibility()) return true;
+  }
+  return false;
 }
 
 /** Numbers for parts of the page, so that reports can be compared. */

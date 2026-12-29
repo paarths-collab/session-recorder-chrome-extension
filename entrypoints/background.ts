@@ -234,7 +234,6 @@ class Orchestrator {
   /** The tab replay is switching to, with what it reported before the switch is done. */
   private arriving?: ArrivingTab;
   private readonly replayTabs = new ReplayTabHistory();
-  private replayStartedAt = 0;
   private replayBusy = false;
   private replayStopping?: Promise<{ ok: true }>;
   private replayError: string | undefined;
@@ -440,8 +439,7 @@ class Orchestrator {
       if (this.current) throw new Error('A recording started. Stop it before enabling replay.');
       const replay = new ReplayCapture(tabId, settings);
       this.replay = replay;
-      this.replayStartedAt = Date.now();
-      this.replayTabs.visit(tabId, sessionUrl(tab.url ?? '', settings), this.replayStartedAt);
+      this.replayTabs.visit(tabId, sessionUrl(tab.url ?? '', settings), replay.startedAt);
       this.replayError = undefined;
       await chrome.storage.session.set({ instantReplayTab: tabId });
       await this.attachForReplay(tabId);
@@ -543,14 +541,16 @@ class Orchestrator {
       const replay = this.replay;
       replay.flush();
       const now = Date.now();
-      const startedAt = Math.max(this.replayStartedAt, now - REPLAY_WINDOW_MS);
+      const startedAt = Math.max(replay.startedAt, now - REPLAY_WINDOW_MS);
       const id = newId('ses');
       // Something typed can become known after a request that sent it.
       const events = replay.buffer.snapshot(id, startedAt, now).map((event) =>
         ({ ...event, payload: typed.cleanEvent(event.type, event.payload, event.t + startedAt) }) as SessionEvent);
-      const tabs = this.replayTabs.snapshot(startedAt, now);
+      // A private value can also appear in the address before the user types it.
+      const cleanUrl = (url: string) => typed.clean(url, startedAt, now);
+      const tabs = this.replayTabs.snapshot(startedAt, now).map(tab => ({ ...tab, url: cleanUrl(tab.url) }));
       const session: Session = { id, name: 'Instant Replay', startedAt, endedAt: now,
-        initialUrl: this.replayTabs.initialUrl(startedAt), tabs,
+        initialUrl: cleanUrl(this.replayTabs.initialUrl(startedAt)), tabs,
         settings: replay.settings, status: 'stopped', counts: {}, assetBytes: 0 };
       const saved = await this.offscreenRequest({ kind: 'replayvideo/save', start: startedAt, end: now });
       if (!saved?.url || saved.origin === undefined) throw new Error(saved?.error ?? 'Replay video is still starting.');

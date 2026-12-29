@@ -20,7 +20,7 @@ async function start(browser: PretendBrowser = pretendBrowser()) {
       debug('Network.requestWillBeSent', { requestId, wallTime: Date.now() / 1000, request: { method: 'GET', url } });
       debug('Network.loadingFailed', { requestId, errorText: 'net::ERR_ABORTED' });
     },
-    fail: (message: string) => debug('Runtime.exceptionThrown', { exceptionDetails: { exception: { description: message } } }),
+    fail: (message: string) => debug('Runtime.exceptionThrown', { timestamp: Date.now(), exceptionDetails: { exception: { description: message } } }),
     recorded: () => JSON.stringify([browser.events, [...browser.sessions.values()]]),
   };
 }
@@ -107,6 +107,21 @@ describe('in a recording', () => {
 });
 
 describe('in Instant Replay', () => {
+  it('cleans the saved initial and tab URLs even when the private value is learned later', async () => {
+    const url = `https://app.example/profiles/${handle}`;
+    const { ask, type, request, browser } = await start(pretendBrowser([{ id: 1, url }]));
+    expect(await ask({ kind: 'replay/start', tabId: 1 })).toMatchObject({ ok: true });
+    request(url);
+    await type(handle, true, { ...page, url });
+    const saved = await ask({ kind: 'replay/save' });
+    await ask({ kind: 'replay/stop' });
+    expect(saved.ok).toBe(true);
+
+    const cleaned = 'https://app.example/profiles/«redacted»';
+    expect(browser.events.find((e) => e.type === 'net-request')?.payload).toMatchObject({ url: cleaned });
+    expect(browser.sessions.get(saved.session!.id)).toMatchObject({ initialUrl: cleaned, tabs: [{ url: cleaned }] });
+  });
+
   it('is taken out when it is saved, also when the request was noticed first', async () => {
     const { ask, type, request, fail, browser, recorded } = await start();
     await ask({ kind: 'replay/start', tabId: 1 });
@@ -119,6 +134,7 @@ describe('in Instant Replay', () => {
     expect(browser.events.filter((e) => e.type === 'net-request').map((e) => (e.payload as { url: string }).url)).toEqual([
       'https://app.example/find?q=«redacted»', 'https://«redacted»/x',
     ]);
+    expect(browser.events.find((e) => e.type === 'error')?.payload).toMatchObject({ message: 'No account «redacted»' });
     expect(recorded()).not.toMatch(/demo-person|alice/);
   });
 });

@@ -92,6 +92,26 @@ describe('page changes during Instant Replay', () => {
     return { ...worker, browser, follow, savedPages };
   };
 
+  it('excludes messages from before manual replay that Chrome sends when the debugger attaches', async () => {
+    const before = Date.now() - 10_000;
+    const { chrome, browser, ask } = await startReplay();
+    const messages = (timestamp: number, label: string) => {
+      chrome.debugger.onEvent.fire({ tabId: 1 }, 'Runtime.consoleAPICalled', {
+        timestamp, type: 'log', args: [{ type: 'string', value: `console ${label}` }],
+      });
+      chrome.debugger.onEvent.fire({ tabId: 1 }, 'Log.entryAdded', {
+        entry: { timestamp, level: 'info', source: 'other', text: `log ${label}` },
+      });
+    };
+    messages(before, 'before replay');
+    messages(Date.now(), 'during replay');
+    expect(await ask({ kind: 'replay/save' })).toMatchObject({ ok: true });
+    await ask({ kind: 'replay/stop' });
+    expect(browser.events.filter((e) => e.type === 'console').map((e) => e.payload)).toMatchObject([
+      { text: 'console during replay' }, { text: 'log during replay' },
+    ]);
+  });
+
   it('are saved with cleaned addresses, as in a recording', async () => {
     const { chrome, savedPages } = await startReplay();
     const { onCommitted, onHistoryStateUpdated, onReferenceFragmentUpdated } = chrome.webNavigation;

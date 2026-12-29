@@ -101,7 +101,9 @@ export function redactJson(value: unknown, keys: PrivateKeys, text: (value: stri
       const sessions = kind === 'secret' && SESSIONS.test(key) && Array.isArray(val) && val.length > 0 && val.every(isObject);
 
       let r: Result;
-      if ((typeof val === 'boolean' || val === null) && !keys.isAdded(key)) r = { value: val, redacted: false };
+      // Explicit rules override the exceptions for validation messages, counts and flags.
+      if (keys.isAdded(key)) r = hidden;
+      else if (typeof val === 'boolean' || val === null) r = { value: val, redacted: false };
       else if (beside || (kind === 'secret' && !sessions && !errors)) r = hidden;
       else {
         // A list can have groups of people, and both can have wrappers such as "data" around the names.

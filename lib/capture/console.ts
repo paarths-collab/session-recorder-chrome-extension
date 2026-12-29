@@ -72,16 +72,16 @@ export class ConsoleCapturer {
   }
 
   /** Route a `Runtime.*` / `Log.*` CDP event. Unknown methods are ignored. */
-  handle(tabId: number, method: string, params: Record<string, unknown>): void {
+  handle(tabId: number, method: string, params: Record<string, unknown>, at = Date.now()): void {
     switch (method) {
       case 'Runtime.consoleAPICalled':
-        this.onConsoleApiCalled(tabId, params);
+        this.onConsoleApiCalled(tabId, params, at);
         break;
       case 'Runtime.exceptionThrown':
-        this.onExceptionThrown(tabId, params);
+        this.onExceptionThrown(tabId, params, at);
         break;
       case 'Log.entryAdded':
-        this.onLogEntryAdded(tabId, params);
+        this.onLogEntryAdded(tabId, params, at);
         break;
       default:
         break;
@@ -104,6 +104,7 @@ export class ConsoleCapturer {
   private onConsoleApiCalled(
     tabId: number,
     params: Record<string, unknown>,
+    at: number,
   ): void {
     const level = mapConsoleType(params['type']);
     const args = Array.isArray(params['args'])
@@ -117,7 +118,7 @@ export class ConsoleCapturer {
     if (argStrings.length > 0) payload.args = argStrings;
     if (source !== undefined) payload.source = source;
 
-    this.pushConsole(tabId, payload);
+    this.pushConsole(tabId, payload, at);
   }
 
   // --------------------------------------------------------------------------
@@ -127,6 +128,7 @@ export class ConsoleCapturer {
   private onExceptionThrown(
     tabId: number,
     params: Record<string, unknown>,
+    at: number,
   ): void {
     const details =
       (params['exceptionDetails'] as Record<string, unknown> | undefined) ?? {};
@@ -158,7 +160,7 @@ export class ConsoleCapturer {
 
     // Preserve ordering: flush any pending console before the error.
     this.flush();
-    this.emit(this.raw('error', tabId, payload));
+    this.emit(this.raw('error', tabId, payload, at));
   }
 
   // --------------------------------------------------------------------------
@@ -168,6 +170,7 @@ export class ConsoleCapturer {
   private onLogEntryAdded(
     tabId: number,
     params: Record<string, unknown>,
+    at: number,
   ): void {
     const entry = (params['entry'] as Record<string, unknown> | undefined) ?? {};
     const level = typeof entry['level'] === 'string' ? (entry['level'] as string) : '';
@@ -194,14 +197,14 @@ export class ConsoleCapturer {
       const stack = formatStack(stackTrace, (url) => this.redactUrl(url));
       if (stack !== undefined) payload.stack = capText(stack);
       this.flush();
-      this.emit(this.raw('error', tabId, payload));
+      this.emit(this.raw('error', tabId, payload, at));
       return;
     }
 
     const payload: ConsolePayload = { level: mapLogLevel(level), text };
     if (args.length > 0) payload.args = args;
     if (source !== undefined) payload.source = source;
-    this.pushConsole(tabId, payload);
+    this.pushConsole(tabId, payload, at);
   }
 
   // --------------------------------------------------------------------------
@@ -209,7 +212,7 @@ export class ConsoleCapturer {
   // --------------------------------------------------------------------------
 
   /** Buffer a console event, coalescing consecutive duplicates. */
-  private pushConsole(tabId: number, payload: ConsolePayload): void {
+  private pushConsole(tabId: number, payload: ConsolePayload, at: number): void {
     const key = `${payload.level}\u0000${payload.text}`;
 
     if (this.pending?.key === key && Date.now() - this.pending.raw.at! < MAX_COALESCE_MS) {
@@ -222,7 +225,7 @@ export class ConsoleCapturer {
 
     // Otherwise flush the previous one, then start a new pending.
     this.flush();
-    this.pending = { key, raw: this.raw('console', tabId, payload) };
+    this.pending = { key, raw: this.raw('console', tabId, payload, at) };
     this.arm();
   }
 
@@ -252,8 +255,9 @@ export class ConsoleCapturer {
     type: T,
     tabId: number,
     payload: RawEvent<T>['payload'],
+    at: number,
   ): RawEvent<T> {
-    return { type, tabId, at: Date.now(), payload };
+    return { type, tabId, at, payload };
   }
 
   private redactText(text: string): string {

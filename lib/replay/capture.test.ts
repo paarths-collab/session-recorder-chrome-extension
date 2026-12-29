@@ -51,11 +51,26 @@ describe('ReplayCapture', () => {
   });
   it('saves pending console activity and discards timers on interruption', () => {
     vi.useFakeTimers(); const c = new ReplayCapture(1,makeDefaultSettings());
-    c.handle('Runtime.consoleAPICalled',{type:'log',args:[{type:'string',value:'hello'}]});
+    c.handle('Runtime.consoleAPICalled',{timestamp:Date.now(),type:'log',args:[{type:'string',value:'hello'}]});
     c.flush(); expect(c.buffer.snapshot('s',0,Date.now())).toHaveLength(1);
-    c.handle('Runtime.consoleAPICalled',{type:'log',args:[{type:'string',value:'later'}]});
+    c.handle('Runtime.consoleAPICalled',{timestamp:Date.now(),type:'log',args:[{type:'string',value:'later'}]});
     c.clear(); vi.advanceTimersByTime(2000);
     expect(c.buffer.snapshot('s',0,Date.now())).toEqual([]);
+  });
+  it('keeps the original time of a linked tab error and lets it expire even if delivered late', () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const active = new ReplayCapture(1, makeDefaultSettings());
+    vi.advanceTimersByTime(10_000);
+    const arriving = active.prepareTab(2);
+    for (const timestamp of [start - 1, NaN, undefined, start + 250]) {
+      arriving.handle('Runtime.exceptionThrown', { timestamp, exceptionDetails: { text: 'While opening' } });
+    }
+    active.switchTab(arriving);
+    expect(active.buffer.snapshot('s', start, Date.now())).toMatchObject([
+      { type: 'error', tabId: 2, t: 250, payload: { message: 'While opening' } },
+    ]);
+    expect(active.buffer.snapshot('s', start + 251, start + 120_251)).toEqual([]);
   });
   it('cleans the address of a page before it cuts a very long one', () => {
     const c = new ReplayCapture(1, makeDefaultSettings());
@@ -87,7 +102,7 @@ describe('ReplayCapture', () => {
     vi.useFakeTimers();
     const active = new ReplayCapture(1, makeDefaultSettings());
     const arriving = active.prepareTab(2);
-    arriving.handle('Runtime.consoleAPICalled', { type: 'log', args: [{ type: 'string', value: 'test' }] });
+    arriving.handle('Runtime.consoleAPICalled', { timestamp: Date.now(), type: 'log', args: [{ type: 'string', value: 'test' }] });
     arriving.clear();
     vi.advanceTimersByTime(2000);
     expect(arriving.buffer.snapshot('s', 0, Date.now())).toEqual([]);

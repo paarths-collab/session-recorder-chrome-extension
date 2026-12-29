@@ -79,7 +79,9 @@ export function redactHeaders(
 /** True if `text` plausibly looks like a `k=v&k=v` form-urlencoded body. */
 function looksLikeForm(text: string): boolean {
   if (text.length === 0) return false;
-  return /^[^=&#\s]+=[^&#\s]*(?:&[^=&#\s]+=[^&#\s]*)*$/.test(text);
+  // A raw quote before the first '=' can belong to a JSON string, including
+  // inside a socket packet. A form would percent-encode it in the field name.
+  return /^[^=&#"\s]+=[^&#\s]*(?:&[^=&#\s]+=[^&#\s]*)*$/.test(text);
 }
 
 /** How deep a value inside a value is looked into: JSON in a string of JSON, an address in an address. */
@@ -128,7 +130,7 @@ class Redactor {
   /** A single value that can itself hold an address, a form, JSON or other text with names in it. */
   private value(text: string, depth: number): string {
     if (depth >= MAX_DEPTH || !/[=:<]|eyJ/.test(text) || text.includes(REDACTED)) return text;
-    if (/^(?:[a-z][\w+.-]*:\/\/|[/?#])\S*$|^[^\s=&]*\?\S*$/i.test(text)) return this.url(text, depth + 1);
+    if (/^(?:[a-z][\w+.-]*:\/\/|[/?#])\S*$|^[^\s=&"]*\?\S*$/i.test(text)) return this.url(text, depth + 1);
     return looksLikeForm(text) ? this.form(text, depth + 1) : this.text(text, depth + 1);
   }
 

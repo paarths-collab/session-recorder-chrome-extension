@@ -9,7 +9,12 @@ import { MAX_URL_LENGTH } from './tab-history';
 export class ReplayCapture {
   private readonly console: ConsoleCapturer;
   private readonly requests = new Map<string, { at: number; key: string; payload: NetRequestPayload }>();
-  constructor(public tabId: number, readonly settings: CaptureSettings, readonly buffer = new ReplayBuffer()) {
+  constructor(
+    public tabId: number,
+    readonly settings: CaptureSettings,
+    readonly buffer = new ReplayBuffer(),
+    readonly startedAt = Date.now(),
+  ) {
     this.console = new ConsoleCapturer((raw) => this.add(raw), () => settings);
   }
   /** An event with a key takes the place of the one before with that key. */
@@ -31,7 +36,13 @@ export class ReplayCapture {
     const now = Date.now();
     this.prune(now);
     if (!method.startsWith('Network.')) {
-      this.console.handle(this.tabId, method, params);
+      // Chrome replays buffered console entries when a debugger attaches. Use
+      // the event's original wall time for consent, ordering and expiry.
+      const at = method === 'Log.entryAdded'
+        ? (params.entry as { timestamp?: unknown } | undefined)?.timestamp
+        : params.timestamp;
+      if (typeof at !== 'number' || !Number.isFinite(at) || at < this.startedAt || at < now - REPLAY_WINDOW_MS) return;
+      this.console.handle(this.tabId, method, params, Math.min(at, now));
       return;
     }
     const id = String(params.requestId ?? '');
@@ -69,7 +80,8 @@ export class ReplayCapture {
   }
   /** Sanitize debugger events immediately, even while the tab is still attaching. */
   prepareTab(tabId: number): ReplayCapture {
-    return new ReplayCapture(tabId, this.settings, new ReplayBuffer(1024 * 1024, 1000));
+    // A linked page may log an error while opening, before its debugger attaches.
+    return new ReplayCapture(tabId, this.settings, new ReplayBuffer(1024 * 1024, 1000), this.startedAt);
   }
 
   switchTab(arriving: ReplayCapture): void {

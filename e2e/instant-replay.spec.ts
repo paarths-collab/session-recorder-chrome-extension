@@ -90,6 +90,7 @@ test('saves replay as a normal session and clears capture on stop', async ({ bac
   await page.goto('http://localhost:5319/');
   const tabId = await tabIdForUrl(background, page.url());
   const beforeStart = Date.now() - 1000;
+  await page.evaluate(() => console.log('before-replay-marker'));
   const started = await dispatch<{ok:boolean;error?:string}>(background, {kind:'replay/start',tabId});
   expect(started, started.error).toMatchObject({ok:true});
   await background.evaluate(async (id) => {
@@ -115,6 +116,8 @@ test('saves replay as a normal session and clears capture on stop', async ({ bac
   expect(early).not.toHaveProperty('url');
   const data = await dispatch<{events:Array<{type:string}>}>(background,{kind:'events/get',sessionId:saved.session.id});
   expect(JSON.stringify(data)).not.toContain('private-test-value');
+  expect(JSON.stringify(data.events)).not.toContain('before-replay-marker');
+  expect(JSON.stringify(data.events)).toContain('replay-demo-error');
   expect(data.events.some(e => e.type === 'error' || e.type === 'console')).toBe(true);
   expect(data.events.some(e => e.type === 'click')).toBe(true);
   await dispatch(background,{kind:'replay/stop'});

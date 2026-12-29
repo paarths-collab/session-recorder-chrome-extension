@@ -612,6 +612,18 @@ describe('private boxes that are not drawn', () => {
     expect(collectRegions(document, []).areas).toHaveLength(1);
   });
 
+  it('covers a visible field through boxless wrappers but skips it in a transparent panel', () => {
+    build('<section><div style="display:contents"><span style="display:contents"><input type="password"></span></div></section>');
+    drawn('input', true);
+    drawn('span', false);
+    drawn('div', false);
+    drawn('section', true);
+    expect(collectRegions(document, []).areas).toMatchObject([{ y: 150 }]);
+
+    document.querySelector('section')!.checkVisibility = options => !options?.opacityProperty;
+    expect(collectRegions(document, []).areas).toEqual([]);
+  });
+
   it('does not cover the page under a closed panel that is only see-through', () => {
     build('<div><input type="password"></div><input type="email">');
     const seeThrough = (el: Element) => {

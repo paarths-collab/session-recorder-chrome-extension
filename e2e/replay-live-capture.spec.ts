@@ -4,7 +4,7 @@
 // activity out of the report. Requires ffmpeg and ffprobe on PATH.
 import { spawnSync } from 'node:child_process';
 import type { Worker } from '@playwright/test';
-import { test, expect, dispatch, extUrl } from './support';
+import { test, expect, dispatch, extUrl, tabIdForUrl } from './support';
 
 const origin = 'http://localhost:5319';
 
@@ -85,6 +85,25 @@ function frameStats(video: Decoded): FrameStats[] {
   }
   return stats;
 }
+
+test('masks a visible password inside a display: contents wrapper in saved replay video', async ({ context, background, extensionId }) => {
+  const page = await context.newPage();
+  await page.route('**/wrapped-password', route => route.fulfill({
+    contentType: 'text/html',
+    body: '<!doctype html><body style="margin:0">' + banner('lime') +
+      '<div style="display:contents">' + privateField + '</div></body>',
+  }));
+  await page.goto(origin + '/wrapped-password');
+  await page.bringToFront();
+  await expect(page.locator('input[type=password]')).toBeVisible();
+  const tabId = await tabIdForUrl(background, page.url());
+  expect(await dispatch(background, { kind: 'replay/start', tabId })).toMatchObject({ ok: true });
+  await page.waitForTimeout(2_500);
+
+  const stats = frameStats(await savedVideo(background, await context.newPage(), extensionId));
+  expect(stats.some(s => s.green), 'The public banner should remain visible').toBe(true);
+  expect(stats.filter(s => s.leaked).length, 'Frames exposing the wrapped password field').toBe(0);
+});
 
 test('records a readable, masked replay of a heavy modern page', async ({ context, background, extensionId }) => {
   test.setTimeout(120_000);

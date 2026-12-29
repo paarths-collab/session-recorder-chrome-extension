@@ -17,8 +17,7 @@ const CLOCK_MS = 100;
 /** Replay looks back two minutes, and an answer can take a while. */
 const KEEP_MS = 150_000;
 const MAX_VALUES = 200;
-/** A long text is looked for in pieces. */
-const PIECE = /[^\r\n]{1,2000}/g;
+const MAX_PIECE = 2000;
 /** Shorter ones tell nothing, and are everywhere. See `lengthOf`. */
 const MIN_LENGTH = 3;
 /** Shorter numbers are in every answer. */
@@ -49,6 +48,22 @@ const escape = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
 /** Unlike a word such as "admin", this is only ever what somebody typed. */
 const isDistinct = (value: string) => value.length >= 12 || (value.length >= 6 && /[\s\d@._+$#!?*&%=~^|\\/-]/.test(value));
 
+/** Split long lines evenly to avoid a tiny unmatched tail. Never cut a surrogate pair. */
+function* pieces(text: string) {
+  for (const line of text.split(/[\r\n]+/)) {
+    let start = 0;
+    while (line.length - start > MAX_PIECE) {
+      const left = line.length - start;
+      const count = Math.ceil(left / MAX_PIECE);
+      let end = start + Math.floor(left / count);
+      if (line.codePointAt(end - 1)! > 0xffff) end--;
+      yield line.slice(start, end);
+      start = end;
+    }
+    yield line.slice(start);
+  }
+}
+
 /** The digits of a number, however it is written. */
 function digitsOf(value: string): string | undefined {
   return /^\+?[\d\s()./-]+$/.test(value) ? value.replace(/\D/g, '').replace(/^0+(?=\d{7})/, '') : undefined;
@@ -57,7 +72,8 @@ function digitsOf(value: string): string | undefined {
 /** How a text looks in an address, in JSON and in a page. */
 function forms(value: string): string[] {
   const json = JSON.stringify(value).slice(1, -1);
-  const encoded = encodeURIComponent(value);
+  // Restored values may already contain lone surrogates. Keep their raw and JSON forms, too.
+  const encoded = encodeURIComponent(value.toWellFormed());
   return [
     value, json, JSON.stringify(json).slice(1, -1), value.replace(/[^\x20-\x7e]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`),
     encoded, encodeURIComponent(encoded), new URLSearchParams({ v: value }).toString().slice(2), encoded.replaceAll('%20', '+'),
@@ -146,7 +162,7 @@ export class TypedValues {
     this.recent = this.recent.filter((entry) => entry.until > at - KEEP_MS);
     for (const entry of this.recent) if (!entry.settled) entry.until = Math.min(entry.until, at + TYPING_MS);
     for (const { value: whole, settled } of typed) {
-      for (const piece of whole.match(PIECE) ?? []) {
+      for (const piece of pieces(whole)) {
         const value = piece.trim();
         if (lengthOf(value) < (settled ? MIN_LENGTH : 1)) continue;
         this.recent.push({ value, settled, at, until: settled ? at + RECENT_MS : Infinity });

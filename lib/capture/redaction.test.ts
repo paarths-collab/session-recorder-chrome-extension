@@ -221,11 +221,40 @@ describe('redactBody — JSON', () => {
     expect(JSON.parse(text)).toEqual({ ssn: REDACTED, name: 'joe' });
   });
 
+  it('applies custom body key rules inside JSON errors while keeping ordinary messages', () => {
+    const memo = 'private sample memo';
+    const input = JSON.stringify({ internalMemo: memo, errors: { internalMemo: memo, message: 'Try again' } });
+    const { text } = redactBody(input, 'application/json', rules({ bodyKeyPatterns: ['^internalMemo$'] }));
+    const result = JSON.parse(text);
+    expect(result.internalMemo).toBe(REDACTED);
+    expect(result.errors).toEqual({ internalMemo: REDACTED, message: 'Try again' });
+  });
+
   it('detects JSON without a mime type via shape sniffing', () => {
     const input = JSON.stringify({ token: 'abc' });
     const { text, redacted } = redactBody(input, undefined, EMPTY_RULES);
     expect(redacted).toBe(true);
     expect(JSON.parse(text)).toEqual({ token: REDACTED });
+  });
+
+  it('masks the full password when compact JSON contains an equals sign without a MIME type', () => {
+    const input = JSON.stringify({ password: 'sample=placeholder', count: 3 });
+    const expected = { password: REDACTED, count: 3 };
+    expect(JSON.parse(redactBody(input, 'application/json', EMPTY_RULES).text)).toEqual(expected);
+    const { text } = redactBody(input, undefined, EMPTY_RULES);
+    expect(text).not.toContain('sample');
+    expect(JSON.parse(text)).toEqual(expected);
+  });
+
+  it('preserves JSON inside socket messages and form values containing equals signs', () => {
+    const payload = JSON.stringify({ password: 'sample?param=placeholder', count: 3 });
+    const expected = { password: REDACTED, count: 3 };
+    const packet = redactBody('42["update",' + payload + ']', undefined, EMPTY_RULES);
+    expect(JSON.parse(packet.text.slice(2))).toEqual(['update', expected]);
+    const form = redactBody('data=' + encodeURIComponent(payload) + '&password=sample==', undefined, EMPTY_RULES);
+    const fields = new URLSearchParams(form.text);
+    expect(JSON.parse(fields.get('data')!)).toEqual(expected);
+    expect(fields.get('password')).toBe(REDACTED);
   });
 
   it('reports redacted=false and leaves text unchanged when nothing matches', () => {
